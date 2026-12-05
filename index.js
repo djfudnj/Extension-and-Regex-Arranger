@@ -877,6 +877,10 @@ function enableExtSortable() {
 
     const containers = extSortContainers();
     containers.forEach(el => el.classList.add('stfav-ext-sort'));
+    // display: contents인 확장 래퍼는 박스 크기가 0이라 sortable 교차 판정이 안 되므로 보정 클래스 부여
+    for (const item of getItems()) {
+        if (getComputedStyle(item).display === 'contents') item.classList.add('stfav-contents-fix');
+    }
 
     const canDropIntoExtGroup = (drag, gel) => {
         if (!gel || gel === drag || drag.contains(gel)) return false;

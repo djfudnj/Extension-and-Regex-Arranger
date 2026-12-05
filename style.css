@@ -110,6 +110,12 @@
 .stfav-editing #extensions_settings2 .inline-drawer-content {
     display: none !important;
 }
+/* SillyTavern의 .extension_container 등 display: contents인 항목은 박스 크기(rect)가 0이라
+   jQuery UI sortable이 드롭 위치를 감지하지 못하므로 편집 중에는 block 박스를 부여 */
+.stfav-editing .stfav-item.extension_container,
+.stfav-editing .stfav-item.stfav-contents-fix {
+    display: block !important;
+}
 .stfav-placeholder {
     visibility: visible !important;
     width: 100%;
