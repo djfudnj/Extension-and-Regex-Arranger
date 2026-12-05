@@ -256,6 +256,40 @@
 .stfav-editing #extensions_settings2 {
     padding-bottom: 40px;
 }
+/* 모바일(세로 배치) 편집 모드: 큰 빈 여백 대신 점선과 Left/Right Panel 배지로 경계 표시 */
+@media (max-width: 1000px) {
+    .stfav-editing #extensions_settings {
+        padding-bottom: 8px;
+        margin-bottom: 8px;
+        border-bottom: 1px dashed color-mix(in srgb, var(--SmartThemeBodyColor, #888) 40%, transparent);
+    }
+    .stfav-editing #extensions_settings2 {
+        padding-bottom: 24px;
+    }
+    .stfav-editing #extensions_settings::after,
+    .stfav-editing #extensions_settings2::before {
+        display: block;
+        width: fit-content;
+        font-size: 0.7em;
+        line-height: 1.2;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #888) 30%, transparent);
+        background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 10%, transparent);
+        color: var(--SmartThemeBodyColor, inherit);
+        opacity: 0.7;
+        pointer-events: none;
+        user-select: none;
+    }
+    .stfav-editing #extensions_settings::after {
+        content: 'Left Panel';
+        margin: 8px auto 0;
+    }
+    .stfav-editing #extensions_settings2::before {
+        content: 'Right Panel';
+        margin: 0 auto 8px;
+    }
+}
 
 /* ---------- 팝업 (아이콘/색상, 그룹 이름, 설정) ---------- */
 .stfav-overlay {
