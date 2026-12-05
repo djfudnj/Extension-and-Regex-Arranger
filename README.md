@@ -1,9 +1,8 @@
 # Extension & Regex Arranger
 
 <p align="center">
-<img width="50%" alt="Screenshot_20261206_000257_Chrome" src="https://github.com/user-attachments/assets/502e0f5a-ca40-4c0c-9dcf-a96bd53b2775" />
+<img width="50%" alt="image" src="https://github.com/user-attachments/assets/f275c3d4-b5ed-41bf-8485-512ef188c75a" />
 </p>
-
 
 
 An extension for SillyTavern that organizes the Extensions panel and Regex scripts. Both desktop and mobile are supported. Its key features include:
