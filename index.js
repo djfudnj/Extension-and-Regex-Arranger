@@ -184,6 +184,7 @@ let dropTarget = null;
 let lastDragEnd = 0;
 let helperGrab = null;
 let dragScrollHandler = null;
+let dragScrollRaf = 0;
 
 function pinHelperStart(ev, ui) {
     const { x, y } = pointerPos(ev);
@@ -317,17 +318,25 @@ function bindDragScroll(els) {
     const $ = window.jQuery;
     if (!$) return;
     dragScrollHandler = () => {
-        for (const el of els) {
-            const inst = $(el).sortable('instance');
-            if (inst) {
-                try { inst.refreshPositions(true); } catch { /* ignore */ }
+        if (dragScrollRaf) return;
+        dragScrollRaf = requestAnimationFrame(() => {
+            dragScrollRaf = 0;
+            for (const el of els) {
+                const inst = $(el).sortable('instance');
+                if (inst) {
+                    try { inst.refreshPositions(true); } catch { /* ignore */ }
+                }
             }
-        }
+        });
     };
     document.addEventListener('scroll', dragScrollHandler, { capture: true, passive: true });
 }
 
 function unbindDragScroll() {
+    if (dragScrollRaf) {
+        cancelAnimationFrame(dragScrollRaf);
+        dragScrollRaf = 0;
+    }
     if (!dragScrollHandler) return;
     document.removeEventListener('scroll', dragScrollHandler, { capture: true });
     dragScrollHandler = null;
@@ -878,9 +887,8 @@ function enableExtSortable() {
     const containers = extSortContainers();
     containers.forEach(el => el.classList.add('stfav-ext-sort'));
     // display: contents인 확장 래퍼는 박스 크기가 0이라 sortable 교차 판정이 안 되므로 보정 클래스 부여
-    for (const item of getItems()) {
-        if (getComputedStyle(item).display === 'contents') item.classList.add('stfav-contents-fix');
-    }
+    const contentsItems = getItems().filter(item => getComputedStyle(item).display === 'contents');
+    contentsItems.forEach(item => item.classList.add('stfav-contents-fix'));
 
     const canDropIntoExtGroup = (drag, gel) => {
         if (!gel || gel === drag || drag.contains(gel)) return false;
@@ -888,6 +896,7 @@ function enableExtSortable() {
         return !drag.querySelector('.stfav-group') && !isNestedGroup(gel);
     };
     const extHeaders = () => getColumns().flatMap(c => [...c.querySelectorAll('.stfav-group:not(.stfav-rgroup) > .stfav-group-header')]);
+    let cachedHeaders = [];
 
     $(containers).sortable({
         appendTo: document.body,
@@ -922,22 +931,24 @@ function enableExtSortable() {
         start(ev, ui) {
             isDragging = true;
             setDropTarget(null);
+            cachedHeaders = extHeaders();
             observer?.disconnect();
             pinHelperStart(ev, ui);
             bindDragScroll(containers);
         },
         sort(ev, ui) {
-            pinHelperMove(ev, ui);
             const { x, y } = pointerPos(ev);
-            const candidate = hitGroupHeader(x, y, extHeaders(), ui.item[0], canDropIntoExtGroup);
+            const candidate = hitGroupHeader(x, y, cachedHeaders, ui.item[0], canDropIntoExtGroup);
             if (candidate !== dropTarget) {
                 setDropTarget(candidate);
                 ui.placeholder.toggleClass('stfav-placeholder-hidden', !!candidate);
             }
+            pinHelperMove(ev, ui);
         },
         stop(ev, ui) {
             const item = ui.item[0];
             const into = dropTarget;
+            cachedHeaders = [];
             unbindDragScroll();
             helperGrab = null;
             setDropTarget(null);
@@ -1429,8 +1440,18 @@ function rRefresh() {
     syncRegexSortable();
 }
 
+let rRefreshRaf = 0;
+
+function scheduleRRefresh() {
+    if (isDragging || rRefreshRaf) return;
+    rRefreshRaf = requestAnimationFrame(() => {
+        rRefreshRaf = 0;
+        rRefresh();
+    });
+}
+
 function rStartObserver() {
-    if (!rObserver) rObserver = new MutationObserver(rRefresh);
+    if (!rObserver) rObserver = new MutationObserver(scheduleRRefresh);
     rConts().forEach(([, c]) => rObserver.observe(c, { childList: true }));
 }
 
@@ -1506,7 +1527,7 @@ function updateREditButton() {
     const btn = document.getElementById('stfav_regex_edit_btn');
     if (!btn) return;
     btn.classList.toggle('stfav-active', rEdit);
-    btn.querySelector('small').textContent = rEdit ? 'Done' : 'Organize';
+    btn.querySelector('small').textContent = rEdit ? 'Done' : 'Groups';
     btn.querySelector('i').className = rEdit ? 'fa-solid fa-check' : 'fa-solid fa-folder-tree';
 }
 
@@ -1535,7 +1556,7 @@ function rMountUi() {
         const btn = makeMenuButton({
             id: 'stfav_regex_edit_btn',
             icon: 'fa-solid fa-folder-tree',
-            label: 'Organize',
+            label: 'Groups',
             title: 'Group and reorder regex scripts',
             labelTag: 'small',
         });
@@ -1652,6 +1673,7 @@ function syncRegexSortable() {
         const rHeaders = () => [...cont.querySelectorAll('.stfav-rgroup > .stfav-group-header')];
 
         let dragCtx = null;
+        let cachedRHeaders = [];
         const sharedOpts = {
             appendTo: document.body,
             connectWith: `.${sortClass}`,
@@ -1674,6 +1696,7 @@ function syncRegexSortable() {
                 const item = ui.item[0];
                 isDragging = true;
                 setDropTarget(null);
+                cachedRHeaders = rHeaders();
                 if (!rBase[type]) rBase[type] = rScripts(cont).map(e => e.id);
                 rObserver?.disconnect();
                 dragCtx = {
@@ -1684,20 +1707,22 @@ function syncRegexSortable() {
                 bindDragScroll(sortEls);
             },
             sort(ev, ui) {
-                pinHelperMove(ev, ui);
                 const item = ui.item[0];
-                if (rIsGroup(item)) return;
-                const { x, y } = pointerPos(ev);
-                const candidate = hitGroupHeader(x, y, rHeaders(), item, canDropIntoRGroup);
-                if (candidate !== dropTarget) {
-                    setDropTarget(candidate);
-                    ui.placeholder.toggleClass('stfav-placeholder-hidden', !!candidate);
+                if (!rIsGroup(item)) {
+                    const { x, y } = pointerPos(ev);
+                    const candidate = hitGroupHeader(x, y, cachedRHeaders, item, canDropIntoRGroup);
+                    if (candidate !== dropTarget) {
+                        setDropTarget(candidate);
+                        ui.placeholder.toggleClass('stfav-placeholder-hidden', !!candidate);
+                    }
                 }
+                pinHelperMove(ev, ui);
             },
             stop(ev, ui) {
                 const item = ui.item[0];
                 const ctx = dragCtx || { type, prevGid: null };
                 dragCtx = null;
+                cachedRHeaders = [];
                 const into = dropTarget;
                 unbindDragScroll();
                 helperGrab = null;
