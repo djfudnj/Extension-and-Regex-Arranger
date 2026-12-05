@@ -24,6 +24,7 @@ const DEFAULTS = {
     items: {},                                     // { key: { fav, icon, color, alias } }
     rgroups: {},                                   // { id: { name, type, items: [...], off, saved } }
     rlayout: { global: [], preset: [], scoped: [] },
+    rpresetGroups: {},                             // { [regexPresetId]: { [gid]: { off, saved } } }
     defaultIcon: 'fa-solid fa-star',
     defaultColor: '#ffc107',
     iconSize: 0.95,
@@ -1049,6 +1050,7 @@ function openSettings() {
         s.groups = {};
         s.rgroups = {};
         s.rlayout = { global: [], preset: [], scoped: [] };
+        s.rpresetGroups = {};
         saveSettingsDebounced();
         window.toastr?.info('Saved layout and groups (extensions and regex) have been cleared. Please refresh the page to restore the original view. (The current regex run order is kept.)');
     });
@@ -1298,8 +1300,124 @@ function commitROrder(type) {
     }, 0);
 }
 
+/* ---------- Regex Presets 연동 (프리셋별 그룹 껐/켰 상태 기억) ---------- */
+let rPresetHooked = false;
+let rKnownPresetIds = new Set();
+let rActivePresetId = null;
+let rPendingPresetApply = null;
+let rPendingSwitch = null;
+
+function snapshotRGroups() {
+    const s = getSettings();
+    const snap = {};
+    for (const [id, g] of Object.entries(s.rgroups)) {
+        if (g.off) snap[id] = { off: true, saved: { ...(g.saved || {}) } };
+    }
+    return snap;
+}
+
+function applyRGroupSnapshot(presetId) {
+    const s = getSettings();
+    const hasSnap = presetId && Object.prototype.hasOwnProperty.call(s.rpresetGroups, presetId);
+    const snap = hasSnap ? (s.rpresetGroups[presetId] || {}) : null;
+    for (const [id, g] of Object.entries(s.rgroups)) {
+        const entry = snap?.[id];
+        if (entry?.off) {
+            g.off = true;
+            g.saved = { ...(entry.saved || {}) };
+        } else {
+            g.off = false;
+            g.saved = {};
+        }
+    }
+    rActivePresetId = presetId || null;
+    saveSettingsDebounced();
+}
+
+function onRegexPresetListMutated() {
+    const presets = extension_settings.regex_presets;
+    if (!Array.isArray(presets)) return;
+    const s = getSettings();
+    const curIds = new Set(presets.map(p => p.id));
+    let changed = false;
+
+    // 새로 생성된 프리셋 → 현재 그룹 껐/켰 상태 저장
+    for (const id of curIds) {
+        if (!rKnownPresetIds.has(id)) {
+            s.rpresetGroups[id] = snapshotRGroups();
+            rActivePresetId = id;
+            changed = true;
+        }
+    }
+    // 삭제된 프리셋 → 저장된 스냅샷 정리
+    let deletedAny = false;
+    for (const id of rKnownPresetIds) {
+        if (!curIds.has(id)) {
+            delete s.rpresetGroups[id];
+            deletedAny = true;
+            changed = true;
+        }
+    }
+    rKnownPresetIds = curIds;
+
+    if (deletedAny) {
+        const nextId = presets.find(p => p.isSelected)?.id || null;
+        if (nextId) rPendingPresetApply = nextId;
+        else rActivePresetId = null;
+    } else if (rPendingSwitch) {
+        // 전환 확인 팝업에서 "Save Changes"를 누르면 renderPresetList()가 먼저 호출됨
+        const stillPrev = presets.find(p => p.isSelected)?.id === rPendingSwitch.prevId;
+        if (stillPrev && rPendingSwitch.prevId) {
+            s.rpresetGroups[rPendingSwitch.prevId] = rPendingSwitch.snap;
+            changed = true;
+        }
+    }
+
+    if (changed) saveSettingsDebounced();
+}
+
+function hookRegexPresets() {
+    if (rPresetHooked) return;
+    const sel = document.getElementById('regex_presets');
+    if (!sel) return;
+    rPresetHooked = true;
+
+    const presets = Array.isArray(extension_settings.regex_presets) ? extension_settings.regex_presets : [];
+    rKnownPresetIds = new Set(presets.map(p => p.id));
+    rActivePresetId = presets.find(p => p.isSelected)?.id || sel.value || null;
+
+    new MutationObserver(onRegexPresetListMutated).observe(sel, { childList: true });
+
+    sel.addEventListener('change', () => {
+        const nextId = sel.value;
+        if (!nextId) return;
+        rPendingSwitch = { prevId: rActivePresetId, nextId, snap: snapshotRGroups() };
+        rPendingPresetApply = nextId;
+    }, true);
+
+    document.getElementById('regex_preset_update')?.addEventListener('click', () => {
+        const id = sel.value;
+        if (!id) return;
+        getSettings().rpresetGroups[id] = snapshotRGroups();
+        rActivePresetId = id;
+        saveSettingsDebounced();
+    });
+
+    document.getElementById('regex_preset_apply')?.addEventListener('click', () => {
+        const id = sel.value;
+        if (!id) return;
+        rPendingPresetApply = id;
+    });
+}
+
 function rRefresh() {
     if (isDragging) return;
+    if (rPendingPresetApply !== null) {
+        const pid = rPendingPresetApply;
+        rPendingPresetApply = null;
+        rPendingSwitch = null;
+        applyRGroupSnapshot(pid);
+    }
     rApplyLayout();
     rRenderAll();
     rMarkAll();
@@ -1370,6 +1488,7 @@ function deleteRGroup(gel) {
             gel.before(frag);
             gel.remove();
             delete s.rgroups[id];
+            for (const snap of Object.values(s.rpresetGroups)) delete snap?.[id];
             openGroups.delete(id);
             saveRLayout(g.type);
             rRenderAll();
@@ -1434,6 +1553,7 @@ function rMountUi() {
         bar.append(addBtn);
         cont.before(bar);
     }
+    hookRegexPresets();
     return true;
 }
 
