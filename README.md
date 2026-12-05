@@ -1,5 +1,13 @@
 # Extension & Regex Arranger
 
+<div align="center">
+<img width="50%" alt="image" src="https://github.com/user-attachments/assets/c343a566-b785-4365-a5d2-bbaf36bab294" />
+<img width="50%" alt="image" src="https://github.com/user-attachments/assets/c1f5c609-917d-47c5-b71b-7f892921aa92" />
+</div>
+
+
+
+
 An extension for SillyTavern that organizes the Extensions panel and Regex scripts. Both desktop and mobile are supported. Its key features include:
 
 1. Rearranging the order and position of extensions.
