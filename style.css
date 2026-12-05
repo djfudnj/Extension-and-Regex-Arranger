@@ -20,12 +20,14 @@
 }
 .stfav-star {
     font-size: 0.95em;
-    filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.5));
+    text-shadow: 0 0 1px rgba(0, 0, 0, 0.5);
 }
 
-/* ---------- 편집 모드: 칸 전체를 잡고 끌어서 이동 ---------- */
+/* ---------- 편집 모드 공통 ---------- */
 .stfav-editing .stfav-toggle,
-.stfav-editing .stfav-group-header {
+.stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-header,
+.stfav-r-editing .stfav-rgroup > .stfav-group-header,
+.stfav-r-editing .regex-script-container .regex-script-label {
     cursor: grab;
     user-select: none;
     -webkit-user-select: none;
@@ -48,7 +50,7 @@
     opacity: 1;
     background: rgba(128, 128, 128, 0.25);
 }
-/* 드래그하기 쉽게 편집 중에는 펼쳐진 확장을 접어서 보여줌 */
+/* 드래그하기 쉽게 확장 편집 중에는 펼쳐진 확장을 접어서 보여줌 */
 .stfav-editing #extensions_settings .inline-drawer-content,
 .stfav-editing #extensions_settings2 .inline-drawer-content {
     display: none !important;
@@ -69,11 +71,12 @@
     outline: 2px dashed var(--SmartThemeQuoteColor, #8cf);
     outline-offset: -2px;
 }
-#stfav_toggle_btn.stfav-active {
+#stfav_toggle_btn.stfav-active,
+#stfav_regex_edit_btn.stfav-active {
     outline: 2px solid var(--SmartThemeQuoteColor, #8cf);
 }
 
-/* ---------- 그룹 (옵시디언 미니멀 폴더 느낌: > 아이콘 + 이름) ---------- */
+/* ---------- 그룹 (확장 · 정규식 공용) ---------- */
 .stfav-group {
     margin: 2px 0;
 }
@@ -98,11 +101,11 @@
     text-align: center;
     font-size: 0.75em;
     opacity: 0.7;
-    transform: rotate(90deg); /* 펼쳐진 상태: ∨ */
+    transform: rotate(90deg); /* 펼친 상태 */
     transition: transform 0.15s;
 }
 .stfav-collapsed > .stfav-group-header .stfav-group-chevron {
-    transform: rotate(0deg); /* 접힌 상태: > */
+    transform: rotate(0deg); /* 접힌 상태 */
 }
 .stfav-group-name {
     font-weight: bold;
@@ -115,42 +118,57 @@
     display: none;
     gap: 4px;
 }
-.stfav-editing .stfav-gctrls {
+.stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-header .stfav-gctrls {
     display: inline-flex;
     margin-left: auto;
+}
+.stfav-r-editing .stfav-rgroup > .stfav-group-header .stfav-gctrls {
+    display: inline-flex;
 }
 .stfav-group-body {
     margin: 2px 0 2px 10px;
     padding-left: 8px;
-    border-left: 1px solid rgba(128, 128, 128, 0.35); /* 얇은 들여쓰기 가이드선 */
+    border-left: 1px solid rgba(128, 128, 128, 0.35);
+}
+.stfav-rgroup > .stfav-group-body {
+    display: flex;
+    flex-direction: column;
 }
 .stfav-collapsed > .stfav-group-body {
     display: none;
 }
-.stfav-editing .stfav-group-body {
+.stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-body,
+.stfav-r-editing .stfav-rgroup > .stfav-group-body {
     min-height: 30px;
     padding-bottom: 14px;
 }
-.stfav-editing .stfav-group-body:empty::before {
-    content: '여기로 끌어다 놓으세요';
+.stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-body:empty::before,
+.stfav-r-editing .stfav-rgroup > .stfav-group-body:empty::before {
+    content: 'Drop items here';
     display: block;
     opacity: 0.55;
     font-size: 0.85em;
     padding: 6px 4px;
 }
 
-/* ---------- 팝업 (아이콘/색상, 그룹 이름 등) ---------- */
+/* ---------- 맨 아래 여백 ---------- */
+#extensions_settings,
+#extensions_settings2 {
+    padding-bottom: 40px;
+}
+
+/* ---------- 팝업 (아이콘/색상, 그룹 이름, 설정) ---------- */
 .stfav-overlay {
     position: fixed;
     inset: 0;
     height: 100vh;
-    height: 100dvh; /* 모바일 주소창을 뺀 실제 보이는 높이 */
+    height: 100dvh;
     background: rgba(0, 0, 0, 0.55);
     z-index: 99999;
     display: flex;
     padding: 12px;
     box-sizing: border-box;
-    overflow-y: auto; /* 팝업이 더 크면 오버레이가 스크롤됨 (위쪽이 잘리지 않음) */
+    overflow-y: auto;
     overscroll-behavior: contain;
 }
 .stfav-modal {
@@ -160,7 +178,7 @@
     border-radius: 12px;
     padding: 16px;
     width: min(420px, 100%);
-    margin: auto; /* 세로 가운데 정렬 + 넘칠 때도 위가 잘리지 않음 */
+    margin: auto;
     flex: 0 0 auto;
     box-sizing: border-box;
     display: flex;
@@ -204,10 +222,17 @@
     align-items: center;
     gap: 8px;
 }
+.stfav-modal .stfav-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 6px 0;
+}
 
 /* 버튼 줄은 항상 가로 배치 (SillyTavern의 .menu_button 폭 설정을 덮어씀) */
 .stfav-actions,
-#stfav_settings .stfav-btn-row {
+.stfav-btn-row {
     display: flex !important;
     flex-direction: row !important;
     flex-wrap: nowrap !important;
@@ -219,7 +244,7 @@
     margin-top: 6px;
 }
 .stfav-actions > .menu_button,
-#stfav_settings .stfav-btn-row > .menu_button {
+.stfav-btn-row > .menu_button {
     width: auto !important;
     flex: 1 1 0;
     min-width: 0;
@@ -229,22 +254,7 @@
     text-align: center;
 }
 
-/* ---------- 설정 드로어 ---------- */
-#stfav_settings .stfav-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin: 6px 0;
-}
-
-/* ================================================================== */
-/* Regex 스크립트 그룹                                                 */
-/* ================================================================== */
-#stfav_regex_edit_btn.stfav-active {
-    outline: 2px solid var(--SmartThemeQuoteColor, #8cf);
-}
-/* 각 목록 위의 '그룹 추가' 줄 (편집 모드에서만 보임) */
+/* ---------- Regex 그룹 전용 ---------- */
 .stfav-rbar {
     display: none;
     margin-top: 6px;
@@ -252,111 +262,31 @@
 .stfav-r-editing .stfav-rbar {
     display: flex;
 }
-
-.stfav-rgroup {
-    margin: 2px 0;
-}
-.stfav-rgroup-header {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    cursor: pointer;
-    border-radius: 6px;
-    background: transparent;
-    user-select: none;
-    -webkit-user-select: none;
-}
-.stfav-rgroup-header:hover {
-    background: rgba(128, 128, 128, 0.15);
-}
-.stfav-rgroup-chevron {
-    flex: 0 0 auto;
-    width: 1em;
-    text-align: center;
-    font-size: 0.75em;
-    opacity: 0.7;
-    transform: rotate(90deg); /* 펼친 상태 */
-    transition: transform 0.15s;
-}
-.stfav-rcollapsed > .stfav-rgroup-header .stfav-rgroup-chevron {
-    transform: rotate(0deg); /* 접힌 상태 */
-}
-.stfav-rgroup-name {
-    font-weight: bold;
-}
-.stfav-rgroup-count {
-    opacity: 0.7;
-    font-size: 0.85em;
-}
-.stfav-rgctrls {
-    display: none;
-    gap: 4px;
-}
-.stfav-r-editing .stfav-rgctrls {
-    display: inline-flex;
-}
 .stfav-rgtoggle {
     margin-left: auto;
     flex: 0 0 auto;
     padding: 2px 4px;
     cursor: pointer;
 }
-.stfav-rgtoggle-mixed {
-    opacity: 0.6;
-}
-.stfav-rgbtn {
-    cursor: pointer;
-    padding: 6px 8px;
-    border-radius: 6px;
-    opacity: 0.85;
-}
-.stfav-rgbtn:hover {
-    opacity: 1;
-    background: rgba(128, 128, 128, 0.25);
-}
-.stfav-rgroup-body {
-    display: flex;
-    flex-direction: column;
-    margin: 2px 0 2px 10px;
-    padding-left: 8px;
-    border-left: 1px solid rgba(128, 128, 128, 0.35);
-}
-.stfav-rcollapsed > .stfav-rgroup-body {
-    display: none;
-}
-.stfav-r-editing .stfav-rgroup-body {
-    min-height: 30px;
-    padding-bottom: 14px;
-}
-.stfav-r-editing .stfav-rgroup-body:empty::before {
-    content: '여기로 끌어다 놓으세요';
-    display: block;
-    opacity: 0.55;
-    font-size: 0.85em;
-    padding: 6px 4px;
-}
-
-/* 편집 중: 칸 전체를 잡고 끌기 */
-.stfav-r-editing .stfav-rgroup-header,
-.stfav-r-editing .regex-script-container .regex-script-label {
+/* 그룹이 있거나 편집 중일 땐 손잡이(☰)를 확장의 드래그로 처리 */
+.stfav-rlocked .regex-script-label .drag-handle {
     cursor: grab;
+    touch-action: none;
     user-select: none;
     -webkit-user-select: none;
-    -webkit-touch-callout: none;
 }
-.stfav-rdragging {
+/* 꺼진 그룹: 안쪽을 흐리게, 원래 켜져 있던 스크립트는 켜짐 모양으로 표시 */
+.stfav-rgoff > .stfav-group-header .stfav-group-name,
+.stfav-rgoff > .stfav-group-header .stfav-group-count {
     opacity: 0.55;
-    outline: 2px dashed var(--SmartThemeQuoteColor, #888);
-    border-radius: 10px;
 }
-.stfav-rdrop-target > .stfav-rgroup-header {
-    background: rgba(128, 128, 128, 0.3);
-    outline: 2px dashed var(--SmartThemeQuoteColor, #8cf);
-    outline-offset: -2px;
+.stfav-rgoff > .stfav-group-body {
+    opacity: 0.5;
 }
-/* 그룹이 있거나 편집 중일 땐 실리태번 기본 정렬(☰)이 꺼져 있으니 흐리게 */
-.stfav-rlocked .regex-script-label .drag-handle {
-    opacity: 0.25;
-    pointer-events: none;
+.stfav-rwason .regex-toggle-off {
+    --fa: "\f205";
+    color: #4caf50;
+}
+.stfav-rwason .regex-toggle-off::before {
+    content: "\f205";
 }
