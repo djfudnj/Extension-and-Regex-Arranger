@@ -170,6 +170,12 @@
 .stfav-group {
     margin: 2px 0;
 }
+.stfav-group:not(.stfav-rgroup):has(+ .stfav-item) {
+    margin-bottom: 6px;
+}
+.stfav-item + .stfav-group:not(.stfav-rgroup) {
+    margin-top: 6px;
+}
 .stfav-group-header {
     display: flex;
     align-items: center;
@@ -245,9 +251,9 @@
     padding: 6px 4px;
 }
 
-/* ---------- 맨 아래 여백 ---------- */
-#extensions_settings,
-#extensions_settings2 {
+/* ---------- 맨 아래 여백 (편집 모드에서만 드롭 공간 확보) ---------- */
+.stfav-editing #extensions_settings,
+.stfav-editing #extensions_settings2 {
     padding-bottom: 40px;
 }
 
