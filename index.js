@@ -8,7 +8,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const MODULE = 'ext_favorites_sorter'; // 기존 저장 데이터 호환을 위해 키 유지
+const MODULE = 'ext_favorites_sorter'; // 개인용 migration
 const COL_IDS = ['extensions_settings', 'extensions_settings2'];
 const COL_SEL = COL_IDS.map(id => `#${id}`).join(', ');
 const R_TYPES = [
@@ -345,7 +345,7 @@ function initDragEvents() {
             if (!ctrl.isEnabled()) continue;
             const item = ctrl.pickTarget(e);
             if (!item) continue;
-            // 정규식 손잡이는 터치에서도 길게 누를 필요 없이 바로 끌기
+            // 정규식 손잡이는 터치에서도 길게 누를 필요 없이 바로 끌기 << 이게 맞나? 
             const touch = e.pointerType !== 'mouse' && !e.target.closest('.stfav-rlocked .drag-handle');
             pendingDrag = { ctrl, item, x: e.clientX, y: e.clientY, touch, timer: null };
             if (touch) pendingDrag.timer = setTimeout(beginDrag, TOUCH_HOLD_MS);
@@ -391,7 +391,7 @@ function nestedGroupMap(groups) {
             if (groups[cid] && cid !== pid && !map.has(cid)) map.set(cid, pid);
         }
     }
-    // 최대 2단계까지만 허용
+    // 최대 2단
     for (const [cid, pid] of [...map]) if (map.has(pid)) map.delete(cid);
     return map;
 }
