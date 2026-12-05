@@ -45,7 +45,7 @@ In edit mode, you can drag an extension's header to move it to your desired posi
 Click the **Groups** button next to the editor button in the Regex extension to start editing.
 
 * You can group Global, Preset, and Scoped scripts alike.
-* Use the toggle on a group header to enable or disable all scripts within that group at once.
+* You cna use the toggle on a group header to enable or disable the whole group at once.
 
 ## Additional Features
 
