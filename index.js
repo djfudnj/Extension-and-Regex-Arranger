@@ -181,8 +181,8 @@ function openDialog({ title, message, value, placeholder, okLabel = 'OK', onOk }
 let isDragging = false;
 let dropTarget = null;
 let lastDragEnd = 0;
-let groupHeaderCache = [];
 let helperGrab = null;
+let dragScrollHandler = null;
 
 function pinHelperStart(ev, ui) {
     const { x, y } = pointerPos(ev);
@@ -217,24 +217,96 @@ function pointerPos(ev) {
     return { x: t.clientX ?? ev.clientX ?? 0, y: t.clientY ?? ev.clientY ?? 0 };
 }
 
-function cacheGroupHeaders(headers, drag, canDrop) {
-    groupHeaderCache = [];
+const headerEdge = h => Math.min(Math.max(h * 0.22, 6), 9);
+
+function hitGroupHeader(x, y, headers, drag, canDrop) {
     for (const hdr of headers) {
         const gel = hdr.parentElement;
-        if (!gel || gel === drag || drag.contains(gel) || !canDrop(gel)) continue;
+        if (!gel || gel === drag || drag.contains(gel) || !canDrop(drag, gel)) continue;
         const r = hdr.getBoundingClientRect();
         if (!r.width || !r.height) continue;
-        const pad = Math.min(r.height * 0.12, 4);
-        groupHeaderCache.push({ gel, left: r.left - 8, right: r.right + 8, top: r.top + pad, bottom: r.bottom - pad });
+        const edge = headerEdge(r.height);
+        if (x >= r.left - 8 && x <= r.right + 8 && y >= r.top + edge && y <= r.bottom - edge) {
+            return gel;
+        }
+    }
+    return null;
+}
+
+/**
+ * 1) 그룹 헤더 중앙 영역에 드래그 중일 때 jQuery UI sortable이 그룹을 위/아래로
+ *    밀어내지(도망가지) 않도록 _intersectsWithPointer를 보정한다.
+ *    - 상단 가장자리(edge)에 닿으면 그룹 위로(1), 하단 가장자리에 닿으면 그룹 아래로(2)
+ * 2) 일반 항목(패널/스크립트)은 이동 방향 대신 항목 상반부(1=위) / 하반부(2=아래)로
+ *    판정해, 그룹을 지나 아래 첫 번째 패널 위로 내려갈 때 그 사이 자리가 건너뛰어지지 않게 한다.
+ */
+function patchSortableForGroups(els, { isGroup, canDropInto }) {
+    const $ = window.jQuery;
+    if (!$) return;
+    for (const el of els) {
+        const inst = $(el).sortable('instance');
+        if (!inst) continue;
+        if (!inst._stfavOrigIntersects) {
+            inst._stfavOrigIntersects = inst._intersectsWithPointer;
+        }
+        const orig = inst._stfavOrigIntersects;
+        inst._intersectsWithPointer = function (item) {
+            const res = orig.call(this, item);
+            if (!res) return false;
+            const targetEl = item?.item?.[0];
+            const dragEl = this.currentItem?.[0];
+            if (!targetEl || !dragEl) return res;
+            const y = this.positionAbs.top + this.offset.click.top - window.scrollY;
+
+            if (isGroup(targetEl)) {
+                if (!canDropInto(dragEl, targetEl)) return res;
+                const hdr = targetEl.querySelector(':scope > .stfav-group-header');
+                if (!hdr) return res;
+                const hr = hdr.getBoundingClientRect();
+                const gr = targetEl.getBoundingClientRect();
+                if (!hr.height) return res;
+                const edge = headerEdge(hr.height);
+                if (y < hr.top + edge) return 1;
+                if (y > gr.bottom - edge) return 2;
+                return false;
+            }
+
+            const ir = targetEl.getBoundingClientRect();
+            if (!ir.height) return res;
+            return y < ir.top + ir.height / 2 ? 1 : 2;
+        };
     }
 }
 
-function hitGroupHeaderCache(x, y) {
-    for (let i = 0; i < groupHeaderCache.length; i++) {
-        const c = groupHeaderCache[i];
-        if (x >= c.left && x <= c.right && y >= c.top && y <= c.bottom) return c.gel;
+function unpatchSortableForGroups(el) {
+    const $ = window.jQuery;
+    if (!$) return;
+    const inst = $(el).sortable('instance');
+    if (inst?._stfavOrigIntersects) {
+        inst._intersectsWithPointer = inst._stfavOrigIntersects;
+        delete inst._stfavOrigIntersects;
     }
-    return null;
+}
+
+function bindDragScroll(els) {
+    unbindDragScroll();
+    const $ = window.jQuery;
+    if (!$) return;
+    dragScrollHandler = () => {
+        for (const el of els) {
+            const inst = $(el).sortable('instance');
+            if (inst) {
+                try { inst.refreshPositions(true); } catch { /* ignore */ }
+            }
+        }
+    };
+    document.addEventListener('scroll', dragScrollHandler, { capture: true, passive: true });
+}
+
+function unbindDragScroll() {
+    if (!dragScrollHandler) return;
+    document.removeEventListener('scroll', dragScrollHandler, { capture: true });
+    dragScrollHandler = null;
 }
 
 function dropIntoGroup(into, item) {
@@ -765,8 +837,10 @@ function extSortContainers() {
 function disableExtSortable() {
     const $ = window.jQuery;
     if (!$?.fn?.sortable) return;
+    unbindDragScroll();
     for (const el of document.querySelectorAll('.stfav-ext-sort')) {
         el.classList.remove('stfav-ext-sort');
+        unpatchSortableForGroups(el);
         const $el = $(el);
         if ($el.sortable('instance')) $el.sortable('destroy');
     }
@@ -780,12 +854,12 @@ function enableExtSortable() {
     const containers = extSortContainers();
     containers.forEach(el => el.classList.add('stfav-ext-sort'));
 
-    const refreshExtHeaderCache = drag => {
-        const dragIsGroup = isGroupEl(drag);
-        const headers = getColumns().flatMap(c => [...c.querySelectorAll('.stfav-group:not(.stfav-rgroup) > .stfav-group-header')]);
-        cacheGroupHeaders(headers, drag, gel =>
-            !dragIsGroup || (!drag.querySelector('.stfav-group') && !isNestedGroup(gel)));
+    const canDropIntoExtGroup = (drag, gel) => {
+        if (!gel || gel === drag || drag.contains(gel)) return false;
+        if (!isGroupEl(drag)) return true;
+        return !drag.querySelector('.stfav-group') && !isNestedGroup(gel);
     };
+    const extHeaders = () => getColumns().flatMap(c => [...c.querySelectorAll('.stfav-group:not(.stfav-rgroup) > .stfav-group-header')]);
 
     $(containers).sortable({
         appendTo: document.body,
@@ -822,27 +896,24 @@ function enableExtSortable() {
             setDropTarget(null);
             observer?.disconnect();
             pinHelperStart(ev, ui);
-            refreshExtHeaderCache(ui.item[0]);
-        },
-        change(ev, ui) {
-            refreshExtHeaderCache(ui.item[0]);
+            bindDragScroll(containers);
         },
         sort(ev, ui) {
             pinHelperMove(ev, ui);
-            if (!groupHeaderCache.length) return;
             const { x, y } = pointerPos(ev);
-            const candidate = hitGroupHeaderCache(x, y);
+            const candidate = hitGroupHeader(x, y, extHeaders(), ui.item[0], canDropIntoExtGroup);
             if (candidate !== dropTarget) {
                 setDropTarget(candidate);
-                ui.placeholder.toggle(!candidate);
+                ui.placeholder.toggleClass('stfav-placeholder-hidden', !!candidate);
             }
         },
         stop(ev, ui) {
             const item = ui.item[0];
             const into = dropTarget;
-            groupHeaderCache = [];
+            unbindDragScroll();
             helperGrab = null;
             setDropTarget(null);
+            ui.placeholder?.removeClass('stfav-placeholder-hidden');
             isDragging = false;
             lastDragEnd = Date.now();
 
@@ -861,6 +932,8 @@ function enableExtSortable() {
             renderAllGroups();
         },
     });
+
+    patchSortableForGroups(containers, { isGroup: isGroupEl, canDropInto: canDropIntoExtGroup });
 }
 
 /* ---------- 설정 팝업 ---------- */
@@ -1388,13 +1461,16 @@ function finishRegexDrag(item, ctx) {
 function disableRegexSortable() {
     const $ = window.jQuery;
     if (!$?.fn?.sortable) return;
+    unbindDragScroll();
     for (const el of document.querySelectorAll('.stfav-rgroup > .stfav-group-body')) {
+        unpatchSortableForGroups(el);
         const $el = $(el);
         if ($el.sortable('instance')) $el.sortable('destroy');
         for (const [type] of R_TYPES) el.classList.remove(`stfav-r-sort-${type}`);
     }
     for (const [type, cont] of rConts()) {
         cont.classList.remove(`stfav-r-sort-${type}`);
+        unpatchSortableForGroups(cont);
         const saved = rSavedSortableOpts.get(cont);
         if (!saved) continue;
         rSavedSortableOpts.delete(cont);
@@ -1421,14 +1497,12 @@ function syncRegexSortable() {
         const sortClass = `stfav-r-sort-${type}`;
         // 펼쳐진 그룹 본문만 연결해 접힌 그룹에 대한 불필요한 충돌 검사를 줄임
         const bodies = [...cont.querySelectorAll('.stfav-rgroup:not(.stfav-collapsed) > .stfav-group-body')];
+        const sortEls = [cont, ...bodies];
         cont.classList.add(sortClass);
         bodies.forEach(b => b.classList.add(sortClass));
 
-        const refreshRHeaderCache = item => {
-            if (rIsGroup(item)) { groupHeaderCache = []; return; }
-            const headers = [...cont.querySelectorAll('.stfav-rgroup > .stfav-group-header')];
-            cacheGroupHeaders(headers, item, () => true);
-        };
+        const canDropIntoRGroup = (drag, gel) => !rIsGroup(drag) && !!gel && gel !== drag && !drag.contains(gel);
+        const rHeaders = () => [...cont.querySelectorAll('.stfav-rgroup > .stfav-group-header')];
 
         let dragCtx = null;
         const sharedOpts = {
@@ -1460,19 +1534,17 @@ function syncRegexSortable() {
                     prevGid: item.parentElement?.closest('.stfav-rgroup')?.dataset.gid || null,
                 };
                 pinHelperStart(ev, ui);
-                refreshRHeaderCache(item);
-            },
-            change(ev, ui) {
-                refreshRHeaderCache(ui.item[0]);
+                bindDragScroll(sortEls);
             },
             sort(ev, ui) {
                 pinHelperMove(ev, ui);
-                if (!groupHeaderCache.length) return;
+                const item = ui.item[0];
+                if (rIsGroup(item)) return;
                 const { x, y } = pointerPos(ev);
-                const candidate = hitGroupHeaderCache(x, y);
+                const candidate = hitGroupHeader(x, y, rHeaders(), item, canDropIntoRGroup);
                 if (candidate !== dropTarget) {
                     setDropTarget(candidate);
-                    ui.placeholder.toggle(!candidate);
+                    ui.placeholder.toggleClass('stfav-placeholder-hidden', !!candidate);
                 }
             },
             stop(ev, ui) {
@@ -1480,9 +1552,10 @@ function syncRegexSortable() {
                 const ctx = dragCtx || { type, prevGid: null };
                 dragCtx = null;
                 const into = dropTarget;
-                groupHeaderCache = [];
+                unbindDragScroll();
                 helperGrab = null;
                 setDropTarget(null);
+                ui.placeholder?.removeClass('stfav-placeholder-hidden');
                 isDragging = false;
                 lastDragEnd = Date.now();
 
@@ -1512,6 +1585,8 @@ function syncRegexSortable() {
         if (bodies.length) {
             $(bodies).sortable({ ...sharedOpts, items: '> .regex-script-label' });
         }
+
+        patchSortableForGroups(sortEls, { isGroup: rIsGroup, canDropInto: canDropIntoRGroup });
     }
 }
 

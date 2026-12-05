@@ -123,6 +123,10 @@
     margin: 2px 0;
     opacity: 0.8;
 }
+.stfav-placeholder.stfav-placeholder-hidden {
+    visibility: hidden !important;
+    opacity: 0 !important;
+}
 .stfav-editing .ui-sortable-helper,
 .stfav-r-editing .ui-sortable-helper,
 .stfav-drag-helper {
