@@ -31,19 +31,13 @@ const DEFAULTS = {
 };
 
 const PRESET_ICONS = [
-    'fa-solid fa-star', 'fa-solid fa-heart', 'fa-solid fa-bolt', 'fa-solid fa-fire',
+    'fa-solid fa-star', 'fa-solid fa-heart', 'fa-solid fa-heartbeat', 'fa-solid fa-bolt', 'fa-solid fa-fire',
     'fa-solid fa-bookmark', 'fa-solid fa-crown', 'fa-solid fa-gem', 'fa-solid fa-thumbtack',
-    'fa-solid fa-flag', 'fa-solid fa-circle-check', 'fa-solid fa-wand-magic-sparkles', 'fa-solid fa-diamond',
+    'fa-solid fa-flag', 'fa-solid fa-circle-check', 'fa-solid fa-cloud', 'fa-solid fa-gift',
+    'fa-solid fa-leaf', 'fa-solid fa-paw',
 ];
 
-const TOUCH_HOLD_MS = 250;
-const MOUSE_THRESHOLD = 4;
-const TOUCH_CANCEL_DIST = 8;
 const CLICK_GUARD_MS = 300;
-const DROP_BEFORE_RATIO = 0.22;
-const DROP_AFTER_RATIO = 0.78;
-const EDGE_SCROLL_ZONE = 40;
-const EDGE_SCROLL_STEP = 12;
 const REFRESH_DELAY_MS = 120;
 const POLL_MS = 500;
 const POLL_MAX_TRIES = 30;
@@ -77,22 +71,6 @@ function setItemData(key, patch) {
     saveSettingsDebounced();
 }
 
-/** "fa-heart", "heart", '<i class="fa-solid fa-heart"></i>' 등을 클래스 문자열로 정리 */
-function parseIcon(raw) {
-    if (!raw) return '';
-    let s = String(raw).trim();
-    const m = s.match(/class\s*=\s*["']([^"']+)["']/i);
-    if (m) s = m[1];
-    s = s.replace(/[^\w\s-]/g, '').replace(/\s+/g, ' ').trim();
-    if (!s) return '';
-    const parts = s.split(' ');
-    const hasStyle = parts.some(p => /^(fa|fas|far|fab|fa-solid|fa-regular|fa-brands)$/.test(p));
-    if (!hasStyle) {
-        return parts.length === 1 && !parts[0].startsWith('fa-') ? `fa-solid fa-${parts[0]}` : `fa-solid ${s}`;
-    }
-    return s;
-}
-
 function applyCssVars() {
     const s = getSettings();
     const size = Math.min(2, Math.max(0.3, Number(s.iconSize) || DEFAULTS.iconSize));
@@ -120,32 +98,6 @@ function pollUntil(check, intervalMs, maxTries, onEnd) {
     }, intervalMs);
 }
 
-function autoScrollPanel(y) {
-    const panel = document.getElementById('rm_extensions_block');
-    if (!panel) return;
-    const rect = panel.getBoundingClientRect();
-    if (y < rect.top + EDGE_SCROLL_ZONE) panel.scrollTop -= EDGE_SCROLL_STEP;
-    else if (y > rect.bottom - EDGE_SCROLL_ZONE) panel.scrollTop += EDGE_SCROLL_STEP;
-}
-
-function placeAt(drag, target, before) {
-    if (before ? target.previousElementSibling === drag : target.nextElementSibling === drag) return;
-    target.parentNode.insertBefore(drag, before ? target : target.nextSibling);
-}
-
-function placeByMid(drag, target, y) {
-    const r = target.getBoundingClientRect();
-    placeAt(drag, target, y < r.top + r.height / 2);
-}
-
-function placeAtEnds(container, slots, drag, y) {
-    const first = slots[0];
-    const last = slots[slots.length - 1];
-    if (!last) container.appendChild(drag);
-    else if (first !== drag && y < first.getBoundingClientRect().top) container.insertBefore(drag, first);
-    else if (last !== drag && y > last.getBoundingClientRect().bottom) container.appendChild(drag);
-}
-
 /** 이미 제자리인 요소는 건드리지 않고 어긋난 요소만 이동 */
 function reorder(container, arr) {
     let ref = null;
@@ -154,12 +106,6 @@ function reorder(container, arr) {
         if (el.parentNode !== container || el.nextElementSibling !== ref) container.insertBefore(el, ref);
         ref = el;
     }
-}
-
-function childOf(container, el) {
-    let n = el;
-    while (n && n.parentElement !== container) n = n.parentElement;
-    return n || null;
 }
 
 function makeMenuButton({ id, icon, label, title, labelTag = 'span' }) {
@@ -175,8 +121,6 @@ function makeMenuButton({ id, icon, label, title, labelTag = 'span' }) {
 /* ------------------------------------------------------------------ */
 /* 팝업 (오버레이 / 다이얼로그)                                         */
 /* ------------------------------------------------------------------ */
-const canAutoFocus = () => !window.matchMedia?.('(pointer: coarse)').matches;
-
 function openOverlay(html, { className = '', onKey } = {}) {
     const overlay = document.createElement('div');
     overlay.className = `stfav-overlay ${className}`.trim();
@@ -232,19 +176,32 @@ function openDialog({ title, message, value, placeholder, okLabel = 'OK', onOk }
 }
 
 /* ------------------------------------------------------------------ */
-/* 공용 드래그 엔진 (확장 / 정규식 공유)                                */
+/* 공용 드래그 상태 (jQuery UI sortable 기반)                          */
 /* ------------------------------------------------------------------ */
-let dragState = null;   // { ctrl, item, ctx }
-let pendingDrag = null; // { ctrl, item, x, y, touch, timer }
+let isDragging = false;
 let dropTarget = null;
 let lastDragEnd = 0;
-let moveRaf = 0;
-let lastMoveEv = null;
-const dragControllers = [];
+let groupHeaderCache = [];
+let helperGrab = null;
 
-const blockTouch = e => { if (dragState && e.cancelable) e.preventDefault(); };
-function setTouchGuard(on) {
-    document[on ? 'addEventListener' : 'removeEventListener']('touchmove', blockTouch, { passive: false });
+function pinHelperStart(ev, ui) {
+    const { x, y } = pointerPos(ev);
+    const r = ui.placeholder[0].getBoundingClientRect();
+    const grabX = (r.width && x >= r.left && x <= r.right) ? x - r.left : r.width / 2;
+    const grabY = (r.height && y >= r.top && y <= r.bottom) ? y - r.top : r.height / 2;
+    helperGrab = { x: grabX, y: grabY };
+    const h = ui.helper[0];
+    if (r.width) h.style.setProperty('width', `${r.width}px`, 'important');
+    h.style.setProperty('left', `${x - grabX}px`, 'important');
+    h.style.setProperty('top', `${y - grabY}px`, 'important');
+}
+
+function pinHelperMove(ev, ui) {
+    if (!helperGrab) return;
+    const { x, y } = pointerPos(ev);
+    const h = ui.helper[0];
+    h.style.setProperty('left', `${x - helperGrab.x}px`, 'important');
+    h.style.setProperty('top', `${y - helperGrab.y}px`, 'important');
 }
 
 function setDropTarget(gel) {
@@ -254,118 +211,36 @@ function setDropTarget(gel) {
     gel?.classList.add('stfav-drop-target');
 }
 
-function removePointerListeners() {
-    window.removeEventListener('pointermove', onPointerMove, true);
-    window.removeEventListener('pointerup', onPointerEnd, true);
-    window.removeEventListener('pointercancel', onPointerEnd, true);
+function pointerPos(ev) {
+    const src = ev.originalEvent || ev;
+    const t = src.touches?.[0] || src.changedTouches?.[0] || src;
+    return { x: t.clientX ?? ev.clientX ?? 0, y: t.clientY ?? ev.clientY ?? 0 };
 }
 
-function cancelPending() {
-    if (pendingDrag) clearTimeout(pendingDrag.timer);
-    pendingDrag = null;
-    removePointerListeners();
-}
-
-function beginDrag() {
-    if (!pendingDrag) return;
-    clearTimeout(pendingDrag.timer);
-    const { ctrl, item } = pendingDrag;
-    pendingDrag = null;
-    const ctx = ctrl.onStart(item) || {};
-    dragState = { ctrl, item, ctx };
-    item.classList.add('stfav-dragging');
-    document.body.classList.add('stfav-noselect');
-    navigator.vibrate?.(15);
-}
-
-function runDragMove(e) {
-    if (!dragState) return;
-    autoScrollPanel(e.clientY);
-    const candidate = dragState.ctrl.onMove(dragState.item, e, dragState.ctx) || null;
-    setDropTarget(candidate);
-}
-
-function onPointerMove(e) {
-    if ((pendingDrag || dragState) && e.pointerType === 'mouse' && e.buttons === 0) {
-        onPointerEnd();
-        return;
-    }
-    if (pendingDrag && !dragState) {
-        const dist = Math.hypot(e.clientX - pendingDrag.x, e.clientY - pendingDrag.y);
-        if (pendingDrag.touch) {
-            if (dist > TOUCH_CANCEL_DIST) cancelPending();
-            return;
-        }
-        if (dist > MOUSE_THRESHOLD) beginDrag();
-        else return;
-    }
-    if (dragState) {
-        lastMoveEv = e;
-        if (!moveRaf) {
-            moveRaf = requestAnimationFrame(() => {
-                moveRaf = 0;
-                if (dragState && lastMoveEv) runDragMove(lastMoveEv);
-            });
-        }
+function cacheGroupHeaders(headers, drag, canDrop) {
+    groupHeaderCache = [];
+    for (const hdr of headers) {
+        const gel = hdr.parentElement;
+        if (!gel || gel === drag || drag.contains(gel) || !canDrop(gel)) continue;
+        const r = hdr.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        const pad = Math.min(r.height * 0.12, 4);
+        groupHeaderCache.push({ gel, left: r.left - 8, right: r.right + 8, top: r.top + pad, bottom: r.bottom - pad });
     }
 }
 
-function onPointerEnd() {
-    if (pendingDrag && !dragState) { cancelPending(); return; }
-    if (!dragState) return;
-
-    if (moveRaf) {
-        cancelAnimationFrame(moveRaf);
-        moveRaf = 0;
-        if (lastMoveEv) runDragMove(lastMoveEv);
+function hitGroupHeaderCache(x, y) {
+    for (let i = 0; i < groupHeaderCache.length; i++) {
+        const c = groupHeaderCache[i];
+        if (x >= c.left && x <= c.right && y >= c.top && y <= c.bottom) return c.gel;
     }
-    removePointerListeners();
-    lastDragEnd = Date.now();
-
-    const { ctrl, item, ctx } = dragState;
-    const into = dropTarget;
-    setDropTarget(null);
-    if (into && into !== item && !item.contains(into)) {
-        const body = groupBody(into);
-        if (into.classList.contains('stfav-collapsed')) body.appendChild(item);
-        else body.insertBefore(item, body.firstChild);
-    }
-    item.classList.remove('stfav-dragging');
-    document.body.classList.remove('stfav-noselect');
-    dragState = null;
-
-    ctrl.onEnd(item, ctx);
+    return null;
 }
 
-function initDragEvents() {
-    document.addEventListener('pointerdown', e => {
-        if (pendingDrag || dragState) return;
-        if (e.pointerType === 'mouse' && e.button !== 0) return;
-        for (const ctrl of dragControllers) {
-            if (!ctrl.isEnabled()) continue;
-            const item = ctrl.pickTarget(e);
-            if (!item) continue;
-            // 정규식 손잡이는 터치에서도 길게 누를 필요 없이 바로 끌기 << 이게 맞나? 
-            const touch = e.pointerType !== 'mouse' && !e.target.closest('.stfav-rlocked .drag-handle');
-            pendingDrag = { ctrl, item, x: e.clientX, y: e.clientY, touch, timer: null };
-            if (touch) pendingDrag.timer = setTimeout(beginDrag, TOUCH_HOLD_MS);
-            window.addEventListener('pointermove', onPointerMove, true);
-            window.addEventListener('pointerup', onPointerEnd, true);
-            window.addEventListener('pointercancel', onPointerEnd, true);
-            return;
-        }
-    });
-
-    // 그룹이 있는 정규식 목록에서는 SillyTavern 기본 정렬이 같이 시작되지 않게 차단
-    for (const evName of ['mousedown', 'touchstart']) {
-        window.addEventListener(evName, e => {
-            if (e.target.closest?.('.stfav-rlocked .regex-script-label .drag-handle')) e.stopPropagation();
-        }, { capture: true, passive: true });
-    }
-
-    document.addEventListener('contextmenu', e => {
-        if (pendingDrag || dragState) e.preventDefault();
-    });
+function dropIntoGroup(into, item) {
+    const body = groupBody(into);
+    if (into.classList.contains('stfav-collapsed')) body.appendChild(item);
+    else body.insertBefore(item, body.firstChild);
 }
 
 /* ================================================================== */
@@ -603,14 +478,19 @@ function saveLayout() {
 }
 
 /* ---------- 헤더 꾸미기 ---------- */
+let renamingState = null; // { item, toggle, key, node, input, prevText, origText }
+
 function decorateItem(item) {
     const toggle = item.querySelector('.inline-drawer-toggle');
     if (!toggle) return;
     const s = getSettings();
-    const d = getItemData(getKey(item));
+    const key = getKey(item);
+    const d = getItemData(key);
+    const isRenaming = renamingState?.item === item;
 
+    item.classList.add('stfav-item');
     toggle.classList.add('stfav-toggle');
-    applyAlias(item, toggle, d.alias);
+    if (!isRenaming) applyAlias(item, toggle, d.alias);
 
     let badge = toggle.querySelector(':scope > .stfav-badge');
     if (!badge) {
@@ -619,25 +499,108 @@ function decorateItem(item) {
         toggle.prepend(badge);
     }
     badge.replaceChildren();
-    if (d.fav) {
+    if (d.fav || editMode) {
         const i = document.createElement('i');
-        i.className = `stfav-star ${d.icon || s.defaultIcon}`;
-        i.style.color = d.color || 'var(--stfav-color)';
+        if (d.fav) {
+            i.className = `stfav-star ${d.icon || s.defaultIcon}`;
+            i.style.color = d.color || 'var(--stfav-color)';
+        } else {
+            i.className = `stfav-star stfav-star-off ${s.defaultIcon}`;
+        }
         i.style.fontSize = 'var(--stfav-size)';
         badge.append(i);
     }
-    badge.classList.toggle('stfav-empty', !d.fav);
+    badge.title = editMode ? (d.fav ? 'Remove from favorites' : 'Add to favorites') : '';
+    badge.classList.toggle('stfav-empty', !d.fav && !editMode);
 
     toggle.querySelector(':scope > .stfav-ctrls')?.remove();
     if (editMode) {
         const c = document.createElement('span');
         c.className = 'stfav-ctrls';
-        c.innerHTML =
-            `<span class="stfav-btn fa-${d.fav ? 'solid' : 'regular'} fa-star" data-act="fav" title="Toggle favorite"></span>` +
-            `<span class="stfav-btn fa-solid fa-pen" data-act="edit" title="Edit display name / icon / color"></span>`;
+        c.innerHTML = isRenaming
+            ? '<span class="stfav-btn fa-solid fa-check" data-act="confirm-rename" title="Apply display name"></span>' +
+              '<span class="stfav-btn fa-solid fa-xmark" data-act="cancel-rename" title="Cancel"></span>'
+            : '<span class="stfav-btn fa-solid fa-pen" data-act="rename" title="Rename display name"></span>';
         const chevron = toggle.querySelector(':scope > .inline-drawer-icon');
         chevron ? toggle.insertBefore(c, chevron) : toggle.append(c);
     }
+}
+
+function startInlineRename(item) {
+    if (renamingState?.item === item) return;
+    if (renamingState) cancelInlineRename();
+
+    const toggle = item.querySelector('.inline-drawer-toggle');
+    if (!toggle) return;
+    const node = findNameNode(toggle);
+    if (!node) return;
+
+    const key = getKey(item);
+    if (toggle.dataset.stfavKeyName === undefined) {
+        toggle.dataset.stfavKeyName = getDisplayName(item);
+        toggle.dataset.stfavOrigText = node.textContent;
+    }
+
+    const d = getItemData(key);
+    const prevText = node.textContent;
+    const origText = (toggle.dataset.stfavOrigText ?? prevText).trim();
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'text_pole stfav-inline-input';
+    input.value = d.alias || origText;
+    input.placeholder = origText;
+    input.title = 'Enter a display name (leave blank to restore original name)';
+
+    input.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' && !ev.isComposing) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            confirmInlineRename();
+        } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            cancelInlineRename();
+        }
+    });
+
+    node.textContent = '';
+    node.parentNode.insertBefore(input, node.nextSibling);
+    toggle.classList.add('stfav-renaming');
+
+    renamingState = { item, toggle, key, node, input, prevText, origText };
+    decorateItem(item);
+    setTimeout(() => {
+        input.focus();
+        input.select();
+    }, 0);
+}
+
+function confirmInlineRename() {
+    if (!renamingState) return;
+    const { item, toggle, key, node, input, prevText, origText } = renamingState;
+    const val = input.value.trim();
+    const alias = !val || val === origText ? '' : val;
+
+    input.remove();
+    node.textContent = prevText;
+    toggle.classList.remove('stfav-renaming');
+    renamingState = null;
+
+    setItemData(key, { alias });
+    decorateItem(item);
+}
+
+function cancelInlineRename() {
+    if (!renamingState) return;
+    const { item, toggle, node, input, prevText } = renamingState;
+
+    input.remove();
+    node.textContent = prevText;
+    toggle.classList.remove('stfav-renaming');
+    renamingState = null;
+
+    decorateItem(item);
 }
 
 const decorateItems = () => getItems().forEach(decorateItem);
@@ -645,7 +608,7 @@ const decorateAll = () => { decorateItems(); renderAllGroups(); };
 const refresh = () => { applyLayout(); decorateAll(); };
 
 function scheduleRefresh() {
-    if (dragState || pendingDrag) return;
+    if (isDragging) return;
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(refresh, REFRESH_DELAY_MS);
 }
@@ -680,6 +643,7 @@ function addGroup(parentGel = null) {
             }
             saveLayout();
             renderAllGroups();
+            if (editMode) enableExtSortable();
             gel.scrollIntoView({ block: 'nearest' });
         },
     });
@@ -740,13 +704,16 @@ function updateButton() {
 
 function toggleEdit() {
     editMode = !editMode;
+    if (!editMode && renamingState) cancelInlineRename();
     if (editMode && rEdit) toggleREdit();
     document.body.classList.toggle('stfav-editing', editMode);
     updateButton();
     decorateItems();
-    setTouchGuard(editMode || rEdit);
     if (editMode) {
-        window.toastr?.info('Drag a row to move it (on touch, press and hold first). Drop it on the middle of a group header to add it to that group.', '', { timeOut: 4000 });
+        enableExtSortable();
+        window.toastr?.info('Drag a row to move it. Drop it into a group or onto a collapsed group header.', '', { timeOut: 4000 });
+    } else {
+        disableExtSortable();
     }
 }
 
@@ -787,184 +754,112 @@ function mountButton() {
     return true;
 }
 
-/* ---------- 확장 드래그 컨트롤러 ---------- */
-function columnAbove(x, y) {
-    let best = null;
-    for (const c of getColumns()) {
-        const r = c.getBoundingClientRect();
-        if (x >= r.left && x <= r.right && y < r.top && (!best || r.top < best.top)) best = { c, top: r.top };
-    }
-    return best?.c || null;
+/* ---------- 확장 드래그 (jQuery UI sortable) ---------- */
+function extSortContainers() {
+    const cols = getColumns();
+    // 펼쳐진 그룹 본문만 연결해 접힌 그룹에 대한 불필요한 충돌 검사를 줄임
+    const bodies = cols.flatMap(c => [...c.querySelectorAll('.stfav-group:not(.stfav-rgroup):not(.stfav-collapsed) > .stfav-group-body')]);
+    return [...cols, ...bodies];
 }
 
-const extDragController = {
-    isEnabled: () => editMode,
-    pickTarget(e) {
-        const gh = e.target.closest?.('.stfav-group:not(.stfav-rgroup) > .stfav-group-header');
-        if (gh && gh.closest(COL_SEL)) {
-            if (e.target.closest('.stfav-gbtn')) return null;
-            return gh.parentElement;
-        }
-        const toggle = e.target.closest?.('.inline-drawer-toggle.stfav-toggle');
-        if (toggle && toggle.closest(COL_SEL)) {
-            if (e.target.closest('.stfav-btn, a, button, input, select, textarea, .menu_button')) return null;
-            return findItem(toggle);
-        }
-        return null;
-    },
-    onStart() {
-        observer?.disconnect();
-    },
-    onMove(drag, e) {
-        const el = document.elementFromPoint(e.clientX, e.clientY);
-        if (!el || drag.contains(el)) return null;
+function disableExtSortable() {
+    const $ = window.jQuery;
+    if (!$?.fn?.sortable) return;
+    for (const el of document.querySelectorAll('.stfav-ext-sort')) {
+        el.classList.remove('stfav-ext-sort');
+        const $el = $(el);
+        if ($el.sortable('instance')) $el.sortable('destroy');
+    }
+}
+
+function enableExtSortable() {
+    const $ = window.jQuery;
+    if (!$?.fn?.sortable) return;
+    disableExtSortable();
+
+    const containers = extSortContainers();
+    containers.forEach(el => el.classList.add('stfav-ext-sort'));
+
+    const refreshExtHeaderCache = drag => {
         const dragIsGroup = isGroupEl(drag);
-
-        const hdr = el.closest('.stfav-group:not(.stfav-rgroup) > .stfav-group-header');
-        if (hdr) {
-            const gel = hdr.parentElement;
-            const r = hdr.getBoundingClientRect();
-            const ratio = (e.clientY - r.top) / Math.max(r.height, 1);
-            const collapsed = gel.classList.contains('stfav-collapsed');
-            const canInside = !dragIsGroup || (!drag.querySelector('.stfav-group') && !isNestedGroup(gel));
-            if (canInside) {
-                if (ratio < DROP_BEFORE_RATIO) placeAt(drag, gel, true);
-                else if (collapsed && ratio > DROP_AFTER_RATIO) placeAt(drag, gel, false);
-                else return gel;
-            } else {
-                placeAt(drag, gel, !(collapsed && ratio >= 0.5));
-            }
-            return null;
-        }
-
-        let body = el.closest('.stfav-group:not(.stfav-rgroup) > .stfav-group-body');
-        if (body && dragIsGroup) {
-            const owner = body.parentElement;
-            if (drag.querySelector('.stfav-group')) body = null;
-            else if (isNestedGroup(owner)) body = owner.parentElement;
-        }
-        if (body) {
-            const target = childOf(body, el);
-            if (target) {
-                if (target !== drag && (isItem(target) || isGroupEl(target))) placeByMid(drag, target, e.clientY);
-            } else {
-                placeAtEnds(body, groupSlots(body.parentElement), drag, e.clientY);
-            }
-            return null;
-        }
-
-        const col = el.closest(COL_SEL) || columnAbove(e.clientX, e.clientY);
-        if (!col) return null;
-        const slot = childOf(col, el);
-        if (slot && (isGroupEl(slot) || isItem(slot))) {
-            if (slot !== drag) placeByMid(drag, slot, e.clientY);
-        } else {
-            placeAtEnds(col, slotsOf(col), drag, e.clientY);
-        }
-        return null;
-    },
-    onEnd() {
-        saveLayout();
-        startObserver();
-        renderAllGroups();
-    },
-};
-
-/* ---------- 아이콘 / 별칭 편집 팝업 ---------- */
-function openEditor(item) {
-    const s = getSettings();
-    const key = getKey(item);
-    const d = getItemData(key);
-
-    const { overlay, close } = openOverlay(`
-        <div class="stfav-modal">
-            <h3>Display Name & Favorite Icon</h3>
-            <div class="stfav-name"></div>
-
-            <label>Display name</label>
-            <input type="text" class="text_pole stfav-alias-input">
-            <div class="stfav-hint">Only the name shown in the list changes. Leave blank to use the original name.</div>
-
-            <label>Font Awesome icon</label>
-            <input type="text" class="text_pole stfav-icon-input" placeholder="${s.defaultIcon}">
-            <div class="stfav-hint">You may paste a class (fa-solid fa-heart) or a full &lt;i class="..."&gt;&lt;/i&gt; tag. Leave blank to use the default icon.</div>
-            <div class="stfav-presets"></div>
-
-            <label>Color</label>
-            <div class="stfav-color-row">
-                <input type="color" class="stfav-color-input">
-                <label class="checkbox_label"><input type="checkbox" class="stfav-usedefault"><span>Use default color</span></label>
-            </div>
-
-            <div class="stfav-preview"><span>Preview</span><i></i><b class="stfav-prev-name"></b></div>
-
-            <div class="stfav-actions">
-                <div class="menu_button stfav-reset">Reset</div>
-                <div class="menu_button stfav-cancel">Cancel</div>
-                <div class="menu_button stfav-save">Save</div>
-            </div>
-        </div>`);
-
-    const $ = sel => overlay.querySelector(sel);
-    const origName = getDisplayName(item);
-    $('.stfav-name').textContent = `Original name: ${origName}`;
-    const aliasInput = $('.stfav-alias-input');
-    const iconInput = $('.stfav-icon-input');
-    const colorInput = $('.stfav-color-input');
-    const useDefault = $('.stfav-usedefault');
-    const preview = $('.stfav-preview i');
-    const prevName = $('.stfav-prev-name');
-
-    aliasInput.value = d.alias || '';
-    aliasInput.placeholder = origName;
-    iconInput.value = d.icon || '';
-    colorInput.value = d.color || s.defaultColor;
-    useDefault.checked = !d.color;
-
-    const updatePreview = () => {
-        prevName.textContent = aliasInput.value.trim() || origName;
-        preview.className = parseIcon(iconInput.value) || s.defaultIcon;
-        preview.style.color = useDefault.checked ? s.defaultColor : colorInput.value;
-        colorInput.disabled = useDefault.checked;
+        const headers = getColumns().flatMap(c => [...c.querySelectorAll('.stfav-group:not(.stfav-rgroup) > .stfav-group-header')]);
+        cacheGroupHeaders(headers, drag, gel =>
+            !dragIsGroup || (!drag.querySelector('.stfav-group') && !isNestedGroup(gel)));
     };
 
-    for (const cls of PRESET_ICONS) {
-        const b = document.createElement('span');
-        b.className = 'stfav-preset';
-        b.title = cls;
-        b.innerHTML = `<i class="${cls}"></i>`;
-        b.addEventListener('click', () => { iconInput.value = cls; updatePreview(); });
-        $('.stfav-presets').append(b);
-    }
+    $(containers).sortable({
+        appendTo: document.body,
+        connectWith: '.stfav-ext-sort',
+        items: '> .stfav-item, > .stfav-group:not(.stfav-rgroup)',
+        handle: '.stfav-group-header, .inline-drawer-toggle.stfav-toggle',
+        cancel: '.stfav-btn, .stfav-gbtn, .stfav-badge, .stfav-inline-input, .stfav-renaming, a, button, input, select, textarea, .menu_button',
+        placeholder: 'stfav-placeholder',
+        forcePlaceholderSize: true,
+        tolerance: 'pointer',
+        delay: 0,
+        distance: 3,
+        cursor: 'grabbing',
+        helper(ev, $item) {
+            const w = $item.outerWidth();
+            const cs = getComputedStyle($item[0]);
+            if ($item.hasClass('stfav-group')) {
+                const $hdr = $item.children('.stfav-group-header').clone();
+                $hdr.removeAttr('id').find('[id]').removeAttr('id');
+                return $('<div class="stfav-drag-helper stfav-group"></div>')
+                    .css({ width: `${w}px`, fontSize: cs.fontSize, color: cs.color })
+                    .append($hdr);
+            }
+            const $toggle = $item.find('.inline-drawer-toggle').first();
+            if (!$toggle.length) return $item.clone().css('width', `${w}px`);
+            const $clone = $toggle.clone();
+            $clone.removeAttr('id').find('[id]').removeAttr('id');
+            return $('<div class="stfav-drag-helper"></div>')
+                .css({ width: `${w}px`, fontSize: cs.fontSize, color: cs.color })
+                .append($clone);
+        },
+        start(ev, ui) {
+            isDragging = true;
+            setDropTarget(null);
+            observer?.disconnect();
+            pinHelperStart(ev, ui);
+            refreshExtHeaderCache(ui.item[0]);
+        },
+        change(ev, ui) {
+            refreshExtHeaderCache(ui.item[0]);
+        },
+        sort(ev, ui) {
+            pinHelperMove(ev, ui);
+            if (!groupHeaderCache.length) return;
+            const { x, y } = pointerPos(ev);
+            const candidate = hitGroupHeaderCache(x, y);
+            if (candidate !== dropTarget) {
+                setDropTarget(candidate);
+                ui.placeholder.toggle(!candidate);
+            }
+        },
+        stop(ev, ui) {
+            const item = ui.item[0];
+            const into = dropTarget;
+            groupHeaderCache = [];
+            helperGrab = null;
+            setDropTarget(null);
+            isDragging = false;
+            lastDragEnd = Date.now();
 
-    aliasInput.addEventListener('input', updatePreview);
-    iconInput.addEventListener('input', updatePreview);
-    colorInput.addEventListener('input', updatePreview);
-    useDefault.addEventListener('change', updatePreview);
-    updatePreview();
-    if (canAutoFocus()) setTimeout(() => aliasInput.focus(), 0);
+            if (into && into !== item && !item.contains(into)) {
+                dropIntoGroup(into, item);
+            } else if (isGroupEl(item)) {
+                const parentGel = item.parentElement?.closest('.stfav-group:not(.stfav-rgroup)');
+                if (parentGel && (item.querySelector('.stfav-group') || isNestedGroup(parentGel))) {
+                    const outer = isNestedGroup(parentGel) ? parentGel.parentElement.closest('.stfav-group:not(.stfav-rgroup)') : parentGel;
+                    outer?.after(item);
+                }
+            }
 
-    $('.stfav-cancel').addEventListener('click', close);
-    $('.stfav-reset').addEventListener('click', () => {
-        aliasInput.value = '';
-        iconInput.value = '';
-        useDefault.checked = true;
-        colorInput.value = s.defaultColor;
-        updatePreview();
-    });
-    $('.stfav-save').addEventListener('click', () => {
-        const alias = aliasInput.value.trim();
-        const icon = parseIcon(iconInput.value);
-        const customStyle = !!icon || !useDefault.checked;
-        const nameOnly = !customStyle && !d.fav && !!(alias || d.alias);
-        setItemData(key, {
-            fav: !nameOnly,
-            icon,
-            color: useDefault.checked ? '' : colorInput.value,
-            alias,
-        });
-        decorateItem(item);
-        close();
+            saveLayout();
+            startObserver();
+            renderAllGroups();
+        },
     });
 }
 
@@ -976,11 +871,8 @@ function openSettings() {
     const { overlay, close } = openOverlay(`
         <div class="stfav-modal">
             <h3>Extension & Regex Arranger Settings</h3>
-            <div class="stfav-row">
-                <label for="stfav_default_icon">Default icon</label>
-                <input id="stfav_default_icon" type="text" class="text_pole flex1" placeholder="fa-solid fa-star">
-            </div>
-            <div class="stfav-hint">Enter a Font Awesome class name to change the favorite icon. (e.g. fa-solid fa-heart)</div>
+            <label>Default icon</label>
+            <div class="stfav-presets stfav-default-presets"></div>
             <div class="stfav-row">
                 <label for="stfav_default_color">Default color</label>
                 <input id="stfav_default_color" type="color">
@@ -1010,24 +902,36 @@ function openSettings() {
 
     overlay.querySelector('.stfav-close').addEventListener('click', close);
 
-    const iconInput = overlay.querySelector('#stfav_default_icon');
+    const presetWrap = overlay.querySelector('.stfav-default-presets');
     const colorInput = overlay.querySelector('#stfav_default_color');
     const sizeInput = overlay.querySelector('#stfav_icon_size');
     const sizeVal = overlay.querySelector('#stfav_icon_size_val');
     const placementSel = overlay.querySelector('#stfav_new_placement');
 
-    iconInput.value = s.defaultIcon;
+    const renderPresets = () => {
+        presetWrap.replaceChildren();
+        for (const cls of PRESET_ICONS) {
+            const b = document.createElement('span');
+            b.className = 'stfav-preset' + (s.defaultIcon === cls ? ' stfav-selected' : '');
+            b.title = cls;
+            b.innerHTML = `<i class="${cls}"></i>`;
+            b.addEventListener('click', () => {
+                s.defaultIcon = cls;
+                saveSettingsDebounced();
+                renderPresets();
+                decorateItems();
+            });
+            presetWrap.append(b);
+        }
+    };
+    renderPresets();
+
     colorInput.value = s.defaultColor;
     s.iconSize = Math.min(2, Math.max(0.3, Number(s.iconSize) || DEFAULTS.iconSize));
     sizeInput.value = s.iconSize;
     sizeVal.textContent = `${s.iconSize.toFixed(2)}x`;
     placementSel.value = s.newPlacement;
 
-    iconInput.addEventListener('input', () => {
-        s.defaultIcon = parseIcon(iconInput.value) || DEFAULTS.defaultIcon;
-        saveSettingsDebounced();
-        decorateItems();
-    });
     colorInput.addEventListener('input', () => {
         s.defaultColor = colorInput.value;
         saveSettingsDebounced();
@@ -1257,7 +1161,7 @@ const rDirty = new Set();
 const rBase = {};
 
 function rFlushCommit() {
-    if (dragState || pendingDrag) return;
+    if (isDragging) return;
     const types = [...rDirty];
     rDirty.clear();
     for (const type of types) {
@@ -1298,22 +1202,13 @@ function commitROrder(type) {
     }, 0);
 }
 
-/** 그룹이 있거나 편집 중이면 SillyTavern 기본 정렬을 막아(손잡이는 확장 드래그로 처리), 그룹 안 스크립트가 목록에서 빠지는 일을 막는다 */
-function rApplyLocked() {
-    const s = getSettings();
-    for (const [type, cont] of rConts()) {
-        const lock = rEdit || Object.values(s.rgroups).some(g => g.type === type);
-        cont.classList.toggle('stfav-rlocked', lock);
-    }
-}
-
 function rRefresh() {
-    if (dragState || pendingDrag) return;
+    if (isDragging) return;
     rApplyLayout();
     rRenderAll();
     rMarkAll();
-    rApplyLocked();
     rMountUi();
+    syncRegexSortable();
 }
 
 function rStartObserver() {
@@ -1340,7 +1235,7 @@ function addRGroup(type) {
             cont.prepend(gel);
             saveRLayout(type);
             rRenderAll();
-            rApplyLocked();
+            syncRegexSortable();
             gel.scrollIntoView({ block: 'nearest' });
         },
     });
@@ -1382,7 +1277,7 @@ function deleteRGroup(gel) {
             openGroups.delete(id);
             saveRLayout(g.type);
             rRenderAll();
-            rApplyLocked();
+            syncRegexSortable();
         },
     });
 }
@@ -1401,11 +1296,16 @@ function toggleREdit() {
     if (rEdit && editMode) toggleEdit();
     document.body.classList.toggle('stfav-r-editing', rEdit);
     updateREditButton();
-    rApplyLocked();
     rRenderAll();
-    setTouchGuard(editMode || rEdit);
-    if (!rEdit) rFlushCommit();
-    else window.toastr?.info('Drag a script or group to move it (on touch, press and hold first). Drop it on the middle of a group header to add it to that group. Regex scripts run from top to bottom.', '', { timeOut: 5000 });
+    if (rEdit) {
+        syncRegexSortable();
+        window.toastr?.info('Drag a script or group to move it. Drop it into a group or onto a collapsed group header. Regex scripts run from top to bottom.', '', { timeOut: 5000 });
+    } else {
+        // commitROrder가 SillyTavern 원본 stop 콜백을 호출하므로 먼저 원본 옵션을 복원한 뒤 커밋
+        disableRegexSortable();
+        rFlushCommit();
+        syncRegexSortable();
+    }
 }
 
 function rMountUi() {
@@ -1441,108 +1341,179 @@ function rMountUi() {
     return true;
 }
 
-/* ---------- 정규식 드래그 컨트롤러 ---------- */
-const regexDragController = {
-    isEnabled: () => true,
-    pickTarget(e) {
-        // 편집 모드가 아닐 때는, 그룹이 있는 목록의 좌측 손잡이(☰)로만 끌 수 있음
-        if (!rEdit) {
-            const row = e.target.closest?.('.drag-handle')?.closest('.regex-script-label');
-            return row && row.closest(R_SEL) && row.closest('.stfav-rlocked') ? row : null;
+/* ---------- 정규식 드래그 (SillyTavern 기본 jQuery UI sortable 활용) ---------- */
+const rSavedSortableOpts = new Map();
+const R_SORT_OPT_KEYS = [
+    'appendTo', 'helper', 'connectWith', 'items', 'handle', 'cancel', 'placeholder',
+    'forcePlaceholderSize', 'tolerance', 'delay', 'distance', 'cursor', 'scroll',
+    'start', 'change', 'sort', 'stop',
+];
+
+function finishRegexDrag(item, ctx) {
+    const s = getSettings();
+    const nextGid = item.parentElement?.closest('.stfav-rgroup')?.dataset.gid || null;
+    let bulkAction = null;
+
+    // 꺼진 그룹 안팎으로 스크립트를 옮겼을 때 상태 동기화
+    if (!rIsGroup(item) && ctx.prevGid !== nextGid) {
+        const prevG = ctx.prevGid ? s.rgroups[ctx.prevGid] : null;
+        const nextG = nextGid ? s.rgroups[nextGid] : null;
+        if (prevG?.off && nextG?.off) {
+            nextG.saved = nextG.saved || {};
+            nextG.saved[item.id] = prevG.saved?.[item.id] ?? true;
+            if (prevG.saved) delete prevG.saved[item.id];
+        } else if (prevG?.off) {
+            if (prevG.saved?.[item.id] === false) bulkAction = true;
+            if (prevG.saved) delete prevG.saved[item.id];
+        } else if (nextG?.off) {
+            nextG.saved = nextG.saved || {};
+            nextG.saved[item.id] = !!item.querySelector('.disable_regex')?.checked;
+            if (!nextG.saved[item.id]) bulkAction = false;
         }
-        const gh = e.target.closest?.('.stfav-rgroup > .stfav-group-header');
-        if (gh) {
-            if (e.target.closest('.stfav-gbtn, .stfav-rgtoggle')) return null;
-            return gh.parentElement;
+    }
+
+    saveRLayout(ctx.type);
+    rStartObserver();
+    rRenderAll();
+    rMarkAll();
+    if (bulkAction !== null) rBulkSet([item], bulkAction);
+    rDirty.add(ctx.type);
+    if (!rEdit) {
+        disableRegexSortable();
+        rFlushCommit();
+        syncRegexSortable();
+    }
+}
+
+function disableRegexSortable() {
+    const $ = window.jQuery;
+    if (!$?.fn?.sortable) return;
+    for (const el of document.querySelectorAll('.stfav-rgroup > .stfav-group-body')) {
+        const $el = $(el);
+        if ($el.sortable('instance')) $el.sortable('destroy');
+        for (const [type] of R_TYPES) el.classList.remove(`stfav-r-sort-${type}`);
+    }
+    for (const [type, cont] of rConts()) {
+        cont.classList.remove(`stfav-r-sort-${type}`);
+        const saved = rSavedSortableOpts.get(cont);
+        if (!saved) continue;
+        rSavedSortableOpts.delete(cont);
+        const $cont = $(cont);
+        if (saved.__created) {
+            if ($cont.sortable('instance')) $cont.sortable('destroy');
+        } else if ($cont.sortable('instance')) {
+            $cont.sortable('option', saved);
+            $cont.sortable('refresh');
         }
-        const row = e.target.closest?.('.regex-script-label');
-        if (!row || !row.closest(R_SEL)) return null;
-        if (e.target.closest('input, label, select, textarea, a, button, .menu_button, .regex-toggle-on, .regex-toggle-off')) return null;
-        return row;
-    },
-    onStart(item) {
-        const type = rTypeOf(item);
-        const cont = rContOf(type);
-        if (cont && !rBase[type]) rBase[type] = rScripts(cont).map(e => e.id);
-        rObserver?.disconnect();
-        return {
-            type,
-            prevGid: item.parentElement?.closest('.stfav-rgroup')?.dataset.gid || null,
+    }
+}
+
+function syncRegexSortable() {
+    const $ = window.jQuery;
+    if (!$?.fn?.sortable) return;
+    disableRegexSortable();
+
+    const s = getSettings();
+    for (const [type, cont] of rConts()) {
+        const hasGroups = Object.values(s.rgroups).some(g => g.type === type);
+        if (!rEdit && !hasGroups) continue;
+
+        const sortClass = `stfav-r-sort-${type}`;
+        // 펼쳐진 그룹 본문만 연결해 접힌 그룹에 대한 불필요한 충돌 검사를 줄임
+        const bodies = [...cont.querySelectorAll('.stfav-rgroup:not(.stfav-collapsed) > .stfav-group-body')];
+        cont.classList.add(sortClass);
+        bodies.forEach(b => b.classList.add(sortClass));
+
+        const refreshRHeaderCache = item => {
+            if (rIsGroup(item)) { groupHeaderCache = []; return; }
+            const headers = [...cont.querySelectorAll('.stfav-rgroup > .stfav-group-header')];
+            cacheGroupHeaders(headers, item, () => true);
         };
-    },
-    onMove(drag, e, ctx) {
-        const cont = rContOf(ctx.type);
-        if (!cont) return null;
-        const el = document.elementFromPoint(e.clientX, e.clientY);
-        if (!el || drag.contains(el) || !cont.contains(el)) return null;
-        const isGrp = rIsGroup(drag);
 
-        const hdr = el.closest('.stfav-rgroup > .stfav-group-header');
-        if (hdr) {
-            const gel = hdr.parentElement;
-            const r = hdr.getBoundingClientRect();
-            const ratio = (e.clientY - r.top) / Math.max(r.height, 1);
-            const collapsed = gel.classList.contains('stfav-collapsed');
-            if (isGrp) placeAt(drag, gel, ratio < 0.5);
-            else if (ratio < DROP_BEFORE_RATIO) placeAt(drag, gel, true);
-            else if (collapsed && ratio > DROP_AFTER_RATIO) placeAt(drag, gel, false);
-            else return gel;
-            return null;
-        }
+        let dragCtx = null;
+        const sharedOpts = {
+            appendTo: document.body,
+            connectWith: `.${sortClass}`,
+            handle: rEdit ? false : '.drag-handle',
+            cancel: 'input, select, textarea, a, button, .menu_button, .regex-toggle-on, .regex-toggle-off, .stfav-gbtn, .stfav-rgtoggle',
+            placeholder: 'stfav-placeholder',
+            forcePlaceholderSize: true,
+            tolerance: 'pointer',
+            delay: 0,
+            distance: 3,
+            cursor: 'grabbing',
+            helper(ev, $item) {
+                const w = $item.outerWidth();
+                const cs = getComputedStyle($item[0]);
+                const $clone = $item.clone();
+                $clone.removeAttr('id').find('[id]').removeAttr('id');
+                return $clone.addClass('stfav-drag-helper').css({ width: `${w}px`, fontSize: cs.fontSize, color: cs.color });
+            },
+            start(ev, ui) {
+                const item = ui.item[0];
+                isDragging = true;
+                setDropTarget(null);
+                if (!rBase[type]) rBase[type] = rScripts(cont).map(e => e.id);
+                rObserver?.disconnect();
+                dragCtx = {
+                    type,
+                    prevGid: item.parentElement?.closest('.stfav-rgroup')?.dataset.gid || null,
+                };
+                pinHelperStart(ev, ui);
+                refreshRHeaderCache(item);
+            },
+            change(ev, ui) {
+                refreshRHeaderCache(ui.item[0]);
+            },
+            sort(ev, ui) {
+                pinHelperMove(ev, ui);
+                if (!groupHeaderCache.length) return;
+                const { x, y } = pointerPos(ev);
+                const candidate = hitGroupHeaderCache(x, y);
+                if (candidate !== dropTarget) {
+                    setDropTarget(candidate);
+                    ui.placeholder.toggle(!candidate);
+                }
+            },
+            stop(ev, ui) {
+                const item = ui.item[0];
+                const ctx = dragCtx || { type, prevGid: null };
+                dragCtx = null;
+                const into = dropTarget;
+                groupHeaderCache = [];
+                helperGrab = null;
+                setDropTarget(null);
+                isDragging = false;
+                lastDragEnd = Date.now();
 
-        const body = el.closest('.stfav-rgroup > .stfav-group-body');
-        if (body) {
-            const gel = body.parentElement;
-            if (isGrp) { placeByMid(drag, gel, e.clientY); return null; }
-            const target = childOf(body, el);
-            if (target) {
-                if (target !== drag && rIsScript(target)) placeByMid(drag, target, e.clientY);
-            } else {
-                placeAtEnds(body, rBodySlots(gel), drag, e.clientY);
-            }
-            return null;
-        }
+                if (into && into !== item && !item.contains(into)) {
+                    dropIntoGroup(into, item);
+                } else if (rIsGroup(item)) {
+                    const parentGel = item.parentElement?.closest('.stfav-rgroup');
+                    if (parentGel) parentGel.after(item);
+                }
 
-        const slot = childOf(cont, el);
-        if (slot && (rIsGroup(slot) || rIsScript(slot))) {
-            if (slot !== drag) placeByMid(drag, slot, e.clientY);
+                finishRegexDrag(item, ctx);
+            },
+        };
+
+        const $cont = $(cont);
+        if ($cont.sortable('instance')) {
+            const orig = {};
+            for (const k of R_SORT_OPT_KEYS) orig[k] = $cont.sortable('option', k);
+            rSavedSortableOpts.set(cont, orig);
+            $cont.sortable('option', { ...sharedOpts, items: '> .regex-script-label, > .stfav-rgroup' });
+            $cont.sortable('refresh');
         } else {
-            placeAtEnds(cont, rSlots(cont), drag, e.clientY);
-        }
-        return null;
-    },
-    onEnd(item, ctx) {
-        const s = getSettings();
-        const nextGid = item.parentElement?.closest('.stfav-rgroup')?.dataset.gid || null;
-        let bulkAction = null;
-
-        // 꺼진 그룹 안팎으로 스크립트를 옮겼을 때 상태 동기화
-        if (!rIsGroup(item) && ctx.prevGid !== nextGid) {
-            const prevG = ctx.prevGid ? s.rgroups[ctx.prevGid] : null;
-            const nextG = nextGid ? s.rgroups[nextGid] : null;
-            if (prevG?.off && nextG?.off) {
-                nextG.saved = nextG.saved || {};
-                nextG.saved[item.id] = prevG.saved?.[item.id] ?? true;
-                if (prevG.saved) delete prevG.saved[item.id];
-            } else if (prevG?.off) {
-                if (prevG.saved?.[item.id] === false) bulkAction = true;
-                if (prevG.saved) delete prevG.saved[item.id];
-            } else if (nextG?.off) {
-                nextG.saved = nextG.saved || {};
-                nextG.saved[item.id] = !!item.querySelector('.disable_regex')?.checked;
-                if (!nextG.saved[item.id]) bulkAction = false;
-            }
+            rSavedSortableOpts.set(cont, { __created: true });
+            $cont.sortable({ ...sharedOpts, items: '> .regex-script-label, > .stfav-rgroup' });
         }
 
-        saveRLayout(ctx.type);
-        rStartObserver();
-        rRenderAll();
-        rMarkAll();
-        if (bulkAction !== null) rBulkSet([item], bulkAction);
-        rDirty.add(ctx.type);
-        if (!rEdit) rFlushCommit();
-    },
-};
+        if (bodies.length) {
+            $(bodies).sortable({ ...sharedOpts, items: '> .regex-script-label' });
+        }
+    }
+}
 
 /* ================================================================== */
 /* 전역 클릭 이벤트 & 시작                                             */
@@ -1569,35 +1540,48 @@ function bindGlobalEvents() {
             else if (btn?.dataset.act === 'addsub' && !isRegex) addGroup(gel);
             else if (!btn && Date.now() - lastDragEnd > CLICK_GUARD_MS) {
                 toggleOpen(gel.dataset.gid);
-                isRegex ? renderRGroup(gel) : renderGroup(gel);
+                if (isRegex) { renderRGroup(gel); syncRegexSortable(); }
+                else { renderGroup(gel); enableExtSortable(); }
             }
             return;
         }
         toggleOpen(gel.dataset.gid);
-        isRegex ? renderRGroup(gel) : renderGroup(gel);
+        if (isRegex) { renderRGroup(gel); syncRegexSortable(); }
+        else renderGroup(gel);
     }, true);
 
-    // 2) 확장 편집 모드: 헤더 클릭 시 펼쳐지지 않게 가로채고 즐겨찾기/편집 버튼 처리
+    // 2) 확장 편집 모드: 헤더 클릭 시 펼쳐지지 않게 가로채고 즐겨찾기/인라인 이름 편집 처리
     document.addEventListener('click', e => {
         if (!editMode) return;
         const toggle = e.target.closest?.('.inline-drawer-toggle.stfav-toggle');
         if (!toggle || !toggle.closest(COL_SEL)) return;
 
+        if (e.target.closest('.stfav-inline-input')) {
+            e.stopPropagation();
+            return;
+        }
+
+        const badge = e.target.closest('.stfav-badge');
         const btn = e.target.closest('.stfav-btn');
-        if (!btn && e.target.closest('a, button, input, select, textarea, .menu_button')) return;
+        if (!badge && !btn && e.target.closest('a, button, input, select, textarea, .menu_button')) return;
 
         e.stopPropagation();
         e.preventDefault();
-        if (!btn) return;
+        if (!badge && !btn) return;
 
         const item = findItem(toggle);
         if (!item) return;
-        const key = getKey(item);
-        if (btn.dataset.act === 'fav') {
+
+        if (badge) {
+            const key = getKey(item);
             setItemData(key, { fav: !getItemData(key).fav });
             decorateItem(item);
-        } else if (btn.dataset.act === 'edit') {
-            openEditor(item);
+        } else if (btn.dataset.act === 'rename') {
+            startInlineRename(item);
+        } else if (btn.dataset.act === 'confirm-rename') {
+            confirmInlineRename();
+        } else if (btn.dataset.act === 'cancel-rename') {
+            cancelInlineRename();
         }
     }, true);
 
@@ -1624,8 +1608,6 @@ function bindGlobalEvents() {
 
 function boot() {
     applyCssVars();
-    dragControllers.push(extDragController, regexDragController);
-    initDragEvents();
     bindGlobalEvents();
 
     startObserver();
