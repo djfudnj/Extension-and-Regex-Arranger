@@ -223,8 +223,12 @@
 }
 .stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-body,
 .stfav-r-editing .stfav-rgroup > .stfav-group-body {
-    min-height: 42px;
-    padding-bottom: 18px;
+    padding-bottom: 4px;
+}
+.stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-body:empty,
+.stfav-r-editing .stfav-rgroup > .stfav-group-body:empty {
+    min-height: 36px;
+    padding-bottom: 8px;
 }
 .stfav-editing .stfav-group:not(.stfav-rgroup) > .stfav-group-body:empty::before,
 .stfav-r-editing .stfav-rgroup > .stfav-group-body:empty::before {

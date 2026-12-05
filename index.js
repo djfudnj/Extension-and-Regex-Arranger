@@ -239,6 +239,8 @@ function hitGroupHeader(x, y, headers, drag, canDrop) {
  *    - 상단 가장자리(edge)에 닿으면 그룹 위로(1), 하단 가장자리에 닿으면 그룹 아래로(2)
  * 2) 일반 항목(패널/스크립트)은 이동 방향 대신 항목 상반부(1=위) / 하반부(2=아래)로
  *    판정해, 그룹을 지나 아래 첫 번째 패널 위로 내려갈 때 그 사이 자리가 건너뛰어지지 않게 한다.
+ * 3) _rearrange에서 바깥 컨테이너로 빠져나왔는데 jQuery UI의 $.contains가
+ *    그룹 내부 자식을 가장 가까운 항목으로 잡아 다시 그룹 안으로 빨아들이는 문제를 방지한다.
  */
 function patchSortableForGroups(els, { isGroup, canDropInto }) {
     const $ = window.jQuery;
@@ -275,6 +277,23 @@ function patchSortableForGroups(els, { isGroup, canDropInto }) {
             if (!ir.height) return res;
             return y < ir.top + ir.height / 2 ? 1 : 2;
         };
+
+        if (!inst._stfavOrigRearrange) {
+            inst._stfavOrigRearrange = inst._rearrange;
+        }
+        const origRearrange = inst._stfavOrigRearrange;
+        inst._rearrange = function (event, i, a, hardRefresh) {
+            if (i?.instance && this.currentContainer && i.instance !== this.currentContainer) {
+                const containerEl = this.currentContainer.element[0];
+                let node = i.item?.[0];
+                while (node && node.parentElement !== containerEl) node = node.parentElement;
+                if (node) {
+                    const direct = this.items.find(it => it.item[0] === node);
+                    if (direct) i = direct;
+                }
+            }
+            return origRearrange.call(this, event, i, a, hardRefresh);
+        };
     }
 }
 
@@ -285,6 +304,10 @@ function unpatchSortableForGroups(el) {
     if (inst?._stfavOrigIntersects) {
         inst._intersectsWithPointer = inst._stfavOrigIntersects;
         delete inst._stfavOrigIntersects;
+    }
+    if (inst?._stfavOrigRearrange) {
+        inst._rearrange = inst._stfavOrigRearrange;
+        delete inst._stfavOrigRearrange;
     }
 }
 
